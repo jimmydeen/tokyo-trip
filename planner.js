@@ -181,7 +181,8 @@
       if (!best || r.score < best.score) best = r;
       if (Date.now() - t0 > budgetMs) break;
     }
-    return { days: best.days, uns: best.uns };
+    exactOrder(C, best.plan, starts);
+    return { days: { 28: best.plan[28].map(u => u.key), 29: best.plan[29].map(u => u.key), 30: best.plan[30].map(u => u.key) }, uns: best.uns };
   }
 
   function planOnce(C, units, starts, rnd) {
@@ -229,7 +230,7 @@
     localSearch(C, plan, starts, uns);
     let score = uns.reduce((a, x) => a + (x.must ? 2000 : 500), 0);
     for (const d of DAYS) { const r = simulate(C, d, plan[d], starts[d]); score += r.cost + r.nconf * 300 + r.back * 0.5; }
-    return { days: { 28: plan[28].map(u => u.key), 29: plan[29].map(u => u.key), 30: plan[30].map(u => u.key) }, uns: uns.map(({ unit, ...x }) => x), score };
+    return { plan, uns: uns.map(({ unit, ...x }) => x), score };
   }
 
   // Clean-up after greedy placement: move stops, swap stops between days, and reverse runs of stops,
@@ -271,6 +272,21 @@
     }
     // try once more to fit anything left unscheduled into the tidier days
     for (const x of uns.slice()) { const u = x.unit; if (!u) continue; const r = bestInsert(C, plan, u, starts); if (r) { plan[r.d].splice(r.i, 0, u); uns.splice(uns.indexOf(x), 1); } }
+  }
+
+  // Final step: for each day with up to 8 stops, try every order and keep the best one.
+  function exactOrder(C, plan, starts) {
+    for (const d of DAYS) {
+      const us = plan[d]; if (us.length < 3 || us.length > 8) continue;
+      let best = us.slice(), bv = simulate(C, d, us, starts[d]); bv = bv.cost + bv.nconf * 300;
+      const a = us.slice(), n = a.length, c = new Array(n).fill(0); let i = 0;
+      while (i < n) {           // Heap's algorithm
+        if (c[i] < i) { const j = i % 2 ? c[i] : 0; [a[j], a[i]] = [a[i], a[j]];
+          const r = simulate(C, d, a, starts[d]); const v = r.cost + r.nconf * 300; if (v < bv - 0.01) { bv = v; best = a.slice(); }
+          c[i]++; i = 0; } else { c[i] = 0; i++; }
+      }
+      plan[d] = best;
+    }
   }
 
   function resolve(C, keys, unitsByKey) {
