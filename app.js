@@ -508,6 +508,7 @@ function Draft({ draft, setDraft, setS, setToast }) {
 
 /* ---------------- PLAN ---------------- */
 function PlanView({ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAll, setPick, swap, addFor, settle, clearLocks, setToast, nPicked }) {
+  const [exp, setExp] = useState(false);
   if (!sims) return html`<div class="empty">Drawing the route…</div>`;
   const nConf = DAYS.reduce((a, d) => a + sims[d].nconf, 0);
   const anyLock = Object.values(S.picks).some(p => p.lock);
@@ -518,7 +519,8 @@ function PlanView({ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAl
   };
   return html`
   <div class="sectionhead"><h2>The plan</h2>
-    <div class="planbar"><${WxRefresh} setS=${setS} setToast=${setToast} asof=${S.weather?.asof} /><button class="btn sm pri" onClick=${replan}>Shuffle a new plan</button><button class="btn sm" onClick=${copy}>Copy plan</button></div></div>
+    <div class="planbar"><${WxRefresh} setS=${setS} setToast=${setToast} asof=${S.weather?.asof} /><button class="btn sm pri" onClick=${replan}>Shuffle a new plan</button><button class="btn sm" onClick=${copy}>Copy plan</button><button class="btn sm" onClick=${() => setExp(true)}>Export picks</button></div></div>
+  ${exp && html`<${ExportBox} S=${S} onClose=${() => setExp(false)} />`}
   <${HotelCard} S=${S} setS=${setS} />
   ${S.plan?.manual && html`<div class=${'banner ' + (nConf ? 'warn' : 'info')}><span>${nConf ? `Your reorder made ${nConf} clash${nConf > 1 ? 'es' : ''} (marked in red).` : 'Your reorder works, no clashes.'}</span><button class="btn sm" onClick=${replan}>Re-plan around my changes</button></div>`}
   ${anyLock && html`<div class="banner info"><span>Some picks are kept on the day you moved them to.</span><button class="btn sm" onClick=${clearLocks}>Let the planner choose</button></div>`}
@@ -823,6 +825,19 @@ function MapView({ S, C, sims, setToast }) {
         <li><b>Add layer</b> and import Tue 29, then again for Wed 30. Tick a layer on or off to filter by day.</li>
         <li>Open it on your phones in the Google Maps app, under <b>Saved → Maps</b>.</li></ol>
     </section>
+  </div>`;
+}
+
+// Everything that shapes the plan, as one block of text to paste to Claude for a check.
+function ExportBox({ S, onClose }) {
+  const data = { v: 1, picks: S.picks, custom: S.custom, starts: S.starts, trav: S.trav, hotel: S.hotel, plan: S.plan ? { days: S.plan.days, manual: !!S.plan.manual } : null };
+  const text = 'JTRIP-PICKS ' + JSON.stringify(data);
+  const [msg, setMsg] = useState('');
+  const copy = async () => { try { await navigator.clipboard.writeText(text); setMsg('Copied. Paste it into your chat with Claude.'); } catch (e) { setMsg('Copy was blocked here: tap in the box, select all, and copy.'); } };
+  return html`<div class="banner info" style=${{ display: 'grid', gap: '8px' }}>
+    <b>Your picks, pins, own places and plan</b>
+    <textarea class="txt" readonly rows="4" style=${{ fontSize: '12px' }} onFocus=${e => e.target.select()} value=${text}></textarea>
+    <div class="mini"><button class="btn sm red" onClick=${copy}>Copy</button><button class="btn sm" onClick=${onClose}>Close</button>${msg && html`<span class="hint" style=${{ margin: 0 }}>${msg}</span>`}</div>
   </div>`;
 }
 
