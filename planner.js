@@ -12,6 +12,7 @@
   const LATEEND = 1620;     // 03:00 for night / late food
   const LEAVE30 = 960;      // must be back in Shibuya by 16:00 on the 30th
   const RANK = { o: 0, l: 1, u: 2, c: 3 };
+  const TRAVELW = 1.5;     // travel minutes count extra: zig-zagging across town wastes the day
 
   const t2m = s => { const [h, m] = String(s).split(':'); return (+h) * 60 + (+(m || 0)); };
   const m2t = m => { const h = Math.floor(m / 60), mm = String(m % 60).padStart(2, '0'); return h >= 24 ? `${h - 24}:${mm}` : `${h}:${mm}`; };
@@ -138,7 +139,7 @@
     let endConf = null;
     if (day === 30 && t + back > LEAVE30) { endConf = `Back at the hotel at ${m2t(t + back)} — you need to leave for Narita by 16:00`; nconf++; }
     const load = units.reduce((a, u) => a + u.dur, 0);
-    return { rows, endConf, back, nconf, end: t, cost: travelSum + wait * 0.35 + pen + load * load / 9000 };
+    return { rows, endConf, back, nconf, end: t, cost: (travelSum + back) * TRAVELW + wait * 0.35 + pen + load * load / 9000 };
   }
 
   function allowedDays(u, starts) {
@@ -203,7 +204,7 @@
         }
         continue;
       }
-      for (const u of g) if (!place(u)) uns.push({ key: u.key, reason: reason(C, u, starts), must: u.must });
+      for (const u of g) if (!place(u)) uns.push({ key: u.key, reason: reason(C, u, starts), must: u.must, unit: u });
     }
     // improvement: pull each unit out and re-insert it where it costs least
     for (let pass = 0; pass < 2; pass++) for (const d of DAYS) for (const u of plan[d].slice()) {
@@ -225,9 +226,51 @@
       }
     }
     for (const k of bumped) if (!place(k)) uns.push({ key: k.key, reason: 'Bumped to keep time for meals — drop something else or pin it', must: false });
-    let score = uns.reduce((a, x) => a + (x.must ? 600 : 140), 0);
+    localSearch(C, plan, starts, uns);
+    let score = uns.reduce((a, x) => a + (x.must ? 2000 : 500), 0);
     for (const d of DAYS) { const r = simulate(C, d, plan[d], starts[d]); score += r.cost + r.nconf * 300 + r.back * 0.5; }
-    return { days: { 28: plan[28].map(u => u.key), 29: plan[29].map(u => u.key), 30: plan[30].map(u => u.key) }, uns, score };
+    return { days: { 28: plan[28].map(u => u.key), 29: plan[29].map(u => u.key), 30: plan[30].map(u => u.key) }, uns: uns.map(({ unit, ...x }) => x), score };
+  }
+
+  // Clean-up after greedy placement: move stops, swap stops between days, and reverse runs of stops,
+  // keeping any change that lowers the plan's total cost. This is what untangles cross-town zig-zags.
+  function localSearch(C, plan, starts, uns) {
+    const dayScore = d => { const r = simulate(C, d, plan[d], starts[d]); return r.cost + r.nconf * 300; };
+    const okDay = (u, d) => allowedDays(u, starts).includes(d);
+    const sc = {}; for (const d of DAYS) sc[d] = dayScore(d);
+    const bestPos = (d, u) => { let best = null; for (let i = 0; i <= plan[d].length; i++) { plan[d].splice(i, 0, u); const v = dayScore(d); plan[d].splice(i, 1); if (!best || v < best.v) best = { i, v }; } return best; };
+    const t0 = Date.now();
+    for (let pass = 0, improved = true; improved && pass < 6 && Date.now() - t0 < 250; pass++) {
+      improved = false;
+      // 1. reverse a run of stops within a day (2-opt)
+      for (const d of DAYS) for (let i = 0; i < plan[d].length - 1; i++) for (let j = i + 1; j < plan[d].length; j++) {
+        const seg = plan[d].slice(i, j + 1); if (seg.some(u => u.pin)) continue;
+        const old = plan[d].slice(); plan[d].splice(i, seg.length, ...seg.reverse());
+        const v = dayScore(d); if (v < sc[d] - 0.5) { sc[d] = v; improved = true; } else plan[d] = old;
+      }
+      // 2. move one stop to its best spot on any allowed day
+      for (const d of DAYS) for (const u of plan[d].slice()) {
+        if (u.pin) continue; const i = plan[d].indexOf(u); plan[d].splice(i, 1); const without = dayScore(d);
+        let best = { d, i, gain: 0 };
+        for (const e of DAYS) { if (u.ph ? e !== d : !okDay(u, e)) continue; const b = bestPos(e, u); const gain = sc[d] + (e === d ? 0 : sc[e]) - (without + (e === d ? b.v - without : b.v)) - (e === d ? 0 : 0);
+          const tot = e === d ? b.v : without + b.v; const was = e === d ? sc[d] : sc[d] + sc[e]; const g = was - (e === d ? b.v : without + b.v);
+          if (g > best.gain + 0.5) best = { d: e, i: b.i, gain: g }; }
+        plan[best.d].splice(best.i, 0, u);
+        if (best.gain > 0) { improved = true; for (const x of DAYS) sc[x] = dayScore(x); }
+      }
+      // 3. swap two stops on different days, each going to its best spot
+      for (const d of DAYS) for (const e of DAYS) { if (e <= d) continue;
+        for (const u of plan[d].slice()) for (const v of plan[e].slice()) {
+          if (u.pin || v.pin || u.ph || v.ph || !okDay(u, e) || !okDay(v, d)) continue;
+          const A = plan[d].slice(), B = plan[e].slice();
+          plan[d].splice(plan[d].indexOf(u), 1); plan[e].splice(plan[e].indexOf(v), 1);
+          const bv = bestPos(d, v); plan[d].splice(bv.i, 0, v); const bu = bestPos(e, u); plan[e].splice(bu.i, 0, u);
+          const nd = dayScore(d), ne = dayScore(e);
+          if (nd + ne < sc[d] + sc[e] - 0.5) { sc[d] = nd; sc[e] = ne; improved = true; } else { plan[d] = A; plan[e] = B; }
+        } }
+    }
+    // try once more to fit anything left unscheduled into the tidier days
+    for (const x of uns.slice()) { const u = x.unit; if (!u) continue; const r = bestInsert(C, plan, u, starts); if (r) { plan[r.d].splice(r.i, 0, u); uns.splice(uns.indexOf(x), 1); } }
   }
 
   function resolve(C, keys, unitsByKey) {

@@ -100,7 +100,7 @@ function App({ boot }) {
   AREAS.hotel = [hotel.name || 'Our hotel', hotel.lat, hotel.lng];
   const C = useMemo(() => P.ctx(AREAS, acts, S.weather, hotel), [acts, S.weather, hotel.name, hotel.lat, hotel.lng]);
   const ACT = C.ACT;
-  const sig = useMemo(() => JSON.stringify(['v3', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
+  const sig = useMemo(() => JSON.stringify(['v4', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
 
   // Re-plan whenever picks change; day moves and pins stay as constraints.
   useEffect(() => {
