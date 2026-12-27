@@ -520,6 +520,37 @@ function Draft({ draft, setDraft, setS, setToast }) {
 /* ---------------- PLAN ---------------- */
 function PlanView({ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAll, setPick, swap, addFor, settle, clearLocks, setToast, nPicked }) {
   const [exp, setExp] = useState(false);
+  const startOf = d => (S.plan?.starts && S.plan.starts[d]) ?? S.starts[d];
+  const dayUnits = useMemo(() => sims ? Object.fromEntries(DAYS.map(d => [d, sims[d].rows.map(r => r.u)])) : null, [sims]);
+  const mood = useMemo(() => {
+    if (!dayUnits) return {};
+    const o = P.swapOptions(C, dayUnits, Object.fromEntries(DAYS.map(d => [d, startOf(d)])));
+    const nm = {}; for (const d of DAYS) for (const u of dayUnits[d]) if (!u.ph) nm[u.key] = u.parts.map(p => p.craving ? p.n + ' (craving)' : p.n).join(' + ');
+    for (const k in o) o[k] = o[k].map(x => ({ ...x, label: nm[x.with] || x.with }));
+    return o;
+  }, [dayUnits, C]);
+  const best = useMemo(() => {
+    const o = {}; if (!dayUnits) return o;
+    for (const d of DAYS) {
+      const us = dayUnits[d]; const b = P.bestDayOrder(C, d, us, startOf(d));
+      if (!b) { o[d] = us.length > 8 ? { big: true } : { ok: true }; continue; }
+      const cur = sims[d], nb = P.simulate(C, d, b, startOf(d));
+      const save = P.travelOf(cur) - P.travelOf(nb), gain = (cur.cost + cur.nconf * 300) - (nb.cost + nb.nconf * 300);
+      o[d] = gain > 1 ? { save, fixes: cur.nconf - nb.nconf, keys: b.map(u => u.key) } : { ok: true };
+    }
+    return o;
+  }, [dayUnits, C]);
+  const useOrder = (d, keys) => setS(s => ({ ...s, plan: { ...s.plan, days: { ...s.plan.days, [d]: keys }, manual: true } }));
+  const swapStops = o => {
+    const a = o.from, b = o.with;
+    if (o.d === o.e) { setS(s => { const arr = [...s.plan.days[o.d]]; const i = arr.indexOf(a), j = arr.indexOf(b); if (i < 0 || j < 0) return s; [arr[i], arr[j]] = [arr[j], arr[i]]; return { ...s, plan: { ...s.plan, days: { ...s.plan.days, [o.d]: arr }, manual: true } }; }); setToast('Swapped the order'); return; }
+    // across days: keep each on its new day from now on
+    setS(s => { const picks = { ...s.picks };
+      for (const id of a.split('+')) if (picks[id]) picks[id] = { ...picks[id], lock: o.e };
+      for (const id of b.split('+')) if (picks[id]) picks[id] = { ...picks[id], lock: o.d };
+      return { ...s, picks }; });
+    setToast(`Swapped days: now on ${DN[o.e]} and ${DN[o.d]}`);
+  };
   if (!sims) return html`<div class="empty">Drawing the route…</div>`;
   const nConf = DAYS.reduce((a, d) => a + sims[d].nconf, 0);
   const anyLock = Object.values(S.picks).some(p => p.lock);
@@ -536,14 +567,14 @@ function PlanView({ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAl
   ${S.plan?.manual && html`<div class=${'banner ' + (nConf ? 'warn' : 'info')}><span>${nConf ? `Your reorder made ${nConf} clash${nConf > 1 ? 'es' : ''} (marked in red).` : 'Your reorder works, no clashes.'}</span><button class="btn sm" onClick=${replan}>Re-plan around my changes</button></div>`}
   ${anyLock && html`<div class="banner info"><span>Some picks are kept on the day you moved them to.</span><button class="btn sm" onClick=${clearLocks}>Let the planner choose</button></div>`}
   ${!nPicked && html`<div class="empty">Pick a few things first. Musts always go in, Keens fill the gaps.</div>`}
-  ${DAYS.map(d => html`<${Day} key=${d} ...${{ d, S, setS, sim: sims[d], ACT, C, reorder, lockAll, setPick, swap, addFor, settle }} />`)}
+  ${DAYS.map(d => html`<${Day} key=${d} ...${{ d, S, setS, sim: sims[d], ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best: best[d], swapStops, useOrder }} />`)}
   ${S.plan?.uns?.length ? html`<div class="uns"><h3>Didn’t fit</h3><ul>${S.plan.uns.map(x => { const u = byKey[x.key]; if (!u) return null;
     return html`<li key=${x.key}><b style=${{ color: x.must ? 'var(--red)' : 'inherit' }}>${u.parts.map(p => p.n).join(' + ')}</b>${x.must ? ' (Must)' : ''}: ${x.reason}
       <div class="acts" style=${{ marginTop: '6px' }}>${DAYS.filter(dd => P.unitWins(u, dd).length).map(dd => html`<button key=${dd} onClick=${() => lockAll(u.ids, dd)}>Squeeze into ${DN[dd]}</button>`)}
       <button onClick=${() => u.ids.forEach(id => setPick(id, { p: undefined }))}>Drop it</button></div></li>`; })}</ul></div>` : null}`;
 }
 
-function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor, settle }) {
+function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best, swapStops, useOrder }) {
   const [name, sub] = DAYINFO[d];
   const wx = S.weather?.[d];
   const pickedIds = new Set(Object.keys(S.picks));
@@ -556,11 +587,13 @@ function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor,
         ${wx && html`<div class="wx"><span class=${'sunico' + (wx.rain >= 50 ? ' rain' : wx.cloud >= 50 ? ' cloud' : '')}></span>${wx.cond} ${wx.hi}° / ${wx.lo}° · rain ${wx.rain}%${wx.wind >= 25 ? ' · windy' : ''}<span class="note">· ${wx.note}</span></div>`}
         ${S.plan?.starts && S.plan.starts[d] < S.starts[d] && html`<div class="wx">Heading out at ${m2t(S.plan.starts[d])} to make a pinned time.</div>`}
         <label class="starttime">Start at<input id=${'start' + d} type="time" value=${m2t(S.starts[d]).padStart(5, '0')} onChange=${e => e.target.value && setS(s => ({ ...s, starts: { ...s.starts, [d]: t2m(e.target.value) } }))} /></label></div></div>
+    ${best && (best.keys ? html`<div class="banner warn" style=${{ marginBottom: '10px' }}><span>${best.fixes > 0 ? `A different order clears ${best.fixes} clash${best.fixes > 1 ? 'es' : ''}` : best.save > 0 ? `A different order saves ${best.save} min of travel` : 'A different order fits opening hours and meals better'}.</span><button class="btn sm" onClick=${() => useOrder(d, best.keys)}>Use the best order</button></div>`
+      : best.ok && sim.rows.length > 1 ? html`<div class="hint" style=${{ margin: '0 0 8px 4px' }}>✓ Best order for this day (least travel that still fits opening hours and meals).</div>` : null)}
     <div class="route">
       ${d === 28 && html`<div class="stop fixed"><span class="st"></span><div class="tt">11:35</div><div class="sbody"><h3>Land at Narita from Busan</h3><div class="fb">Immigration, then Narita Express or Skyliner to Shibuya (about 2.5 h). Drop bags at ${AREAS.hotel[0]}.</div></div></div>`}
       ${d !== 28 && html`<div class="stop fixed"><span class="st"></span><div class="tt">${m2t((S.plan?.starts && S.plan.starts[d]) ?? S.starts[d])}</div><div class="sbody"><h3>Head out from ${AREAS.hotel[0]}</h3></div></div>`}
       ${!sim.rows.length && html`<div class="stop fixed"><span class="st"></span><div class="sbody"><div class="fb">Nothing planned yet. Free time!</div></div></div>`}
-      ${sim.rows.map((r, i) => html`<${Stop} key=${r.u.key} ...${{ r, i, d, n: sim.rows.length, S, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, nearby, openAt }} />`)}
+      ${sim.rows.map((r, i) => html`<${Stop} key=${r.u.key} ...${{ r, i, d, n: sim.rows.length, S, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, nearby, openAt, mood: mood?.[r.u.key] || [], swapStops, unitName: k => (sim.rows.find(x => x.u.key === k) || {}).u }} />`)}
       <div class="leg">↓ ${sim.back} min back to the hotel</div>
       ${d === 30 ? html`<div class=${'stop fixed' + (sim.endConf ? ' conf' : '')}><span class="st"></span><div class="tt">16:00</div><div class="sbody"><h3>Grab bags at ${AREAS.hotel[0]}, off to Narita</h3>
           <div class="fb">Narita Express about 80 min, at NRT by 17:40 for the 19:40 flight. Do the tax-free customs kiosk before check-in and keep purchases in hand luggage.</div>${sim.endConf && html`<div class="cf">${sim.endConf}</div>`}</div></div>`
@@ -568,7 +601,7 @@ function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor,
     </div></section>`;
 }
 
-function Stop({ r, i, d, n, S, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, nearby, openAt }) {
+function Stop({ r, i, d, n, S, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, nearby, openAt , mood, swapStops, unitName}) {
   const u = r.u; const conf = r.conf.length > 0;
   const col = u.ph ? CATS.food[1] : (CATS[u.parts[0].c] || CATS.sight)[1];
   const leg = r.tr > 0 && html`<div class="leg">↓ ${r.tr} min ${C.mode(r.from, u.area)}${r.start - r.arrive > 10 ? ` · ${r.start - r.arrive} min spare` : ''} · <a href=${dirs(r.from, u.parts[0] ? u.parts[0].q || u.parts[0].n + ' ' + AREAS[u.area][0] + ' Tokyo' : '')} target="_blank" rel="noopener">directions</a></div>`;
@@ -613,6 +646,7 @@ function Stop({ r, i, d, n, S, ACT, C, reorder, lockAll, setPick, swap, addFor, 
       ${others && html`<div class="swaps"><span class="k">Meanwhile, ${others.length > 2 ? 'the others' : others.join(' & ')}:</span>${meanwhile.length ? meanwhile.map(a => html`<button key=${a.id} onClick=${() => addFor(a.id, d, others)}>+ ${a.n}</button>`) : html`<span>free time nearby</span>`}</div>`}
       ${swaps.length ? html`<div class="swaps"><span class="k">Swap for:</span>${swaps.map(a => html`<button key=${a.id} onClick=${() => swap(p0.id, a.id)}>${a.n}</button>`)}</div>` : null}
       ${!u.pair && p0.fb && html`<div class="fb"><span class="k">Plan B if it’s shut or the queue’s mad:</span> ${p0.fb}</div>`}
+      ${mood && mood.length ? html`<div class="swaps"><span class="k">Not feeling it? Trade places with:</span>${mood.slice(0, 4).map(o => { const nm = o.name || o.with; return html`<button key=${o.with} title="No clashes with opening hours or meals" onClick=${() => swapStops({ ...o, from: u.key })}>${o.label}${o.d !== o.e ? ' · ' + DN[o.e].slice(0, 3) : ''} ${o.extra > 0 ? '+' + o.extra : o.extra < 0 ? '−' + (-o.extra) : '±0'} min</button>`; })}</div>` : null}
       <div class="acts">
         <button aria-label="Move earlier" disabled=${i === 0} onClick=${() => reorder(d, i, -1)}>↑</button>
         <button aria-label="Move later" disabled=${i === n - 1} onClick=${() => reorder(d, i, 1)}>↓</button>

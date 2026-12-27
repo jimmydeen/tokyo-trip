@@ -315,10 +315,53 @@
     }
   }
 
+  // Best order for one day's stops (up to 8), for the "is this the best order?" check in the app.
+  function bestDayOrder(C, d, units, start) {
+    if (units.length < 2 || units.length > 8) return null;
+    const score = us => { const r = simulate(C, d, us, start); return r.cost + r.nconf * 300; };
+    let best = units.slice(), bv = score(units);
+    const a = units.slice(), n = a.length, c = new Array(n).fill(0); let i = 0;
+    while (i < n) { if (c[i] < i) { const j = i % 2 ? c[i] : 0; [a[j], a[i]] = [a[i], a[j]]; const v = score(a); if (v < bv - 0.01) { bv = v; best = a.slice(); } c[i]++; i = 0; } else { c[i] = 0; i++; } }
+    return best;
+  }
+  const travelOf = r => r.rows.reduce((a, x) => a + x.tr, 0) + r.back;
+
+  // Stops that can trade places without new clashes: same day (swap order) or across days (swap days).
+  function swapOptions(C, days, starts, maxExtra = 20) {
+    const out = {}; const sim = d => simulate(C, d, days[d], starts[d]);
+    const base = {}; for (const d of DAYS) base[d] = sim(d);
+    const ok = u => u && !u.ph && !u.pin;
+    const add = (k, o) => (out[k] = out[k] || []).push(o);
+    for (const d of DAYS) {
+      const us = days[d];
+      for (let i = 0; i < us.length; i++) for (let j = i + 1; j < us.length; j++) {
+        if (!ok(us[i]) || !ok(us[j]) || !!us[i].food !== !!us[j].food) continue;
+        const t = us.slice(); [t[i], t[j]] = [t[j], t[i]];
+        const r = simulate(C, d, t, starts[d]); if (r.nconf > base[d].nconf) continue;
+        const extra = travelOf(r) - travelOf(base[d]); if (extra > maxExtra) continue;
+        add(us[i].key, { with: us[j].key, d, e: d, extra }); add(us[j].key, { with: us[i].key, d, e: d, extra });
+      }
+    }
+    for (const d of DAYS) for (const e of DAYS) { if (e <= d) continue;
+      days[d].forEach((u, i) => days[e].forEach((v, j) => {
+        if (!ok(u) || !ok(v) || !!u.food !== !!v.food) return;   // food trades with food, sights with sights
+        if (!allowedDaysLoose(u, e) || !allowedDaysLoose(v, d)) return;
+        const A = days[d].slice(), B = days[e].slice(); A[i] = v; B[j] = u;
+        const ra = simulate(C, d, A, starts[d]), rb = simulate(C, e, B, starts[e]);
+        if (ra.nconf + rb.nconf > base[d].nconf + base[e].nconf) return;
+        const extra = travelOf(ra) + travelOf(rb) - travelOf(base[d]) - travelOf(base[e]); if (extra > maxExtra) return;
+        add(u.key, { with: v.key, d, e, extra }); add(v.key, { with: u.key, d: e, e: d, extra });
+      }));
+    }
+    for (const k in out) out[k].sort((x, y) => x.extra - y.extra);
+    return out;
+  }
+  const allowedDaysLoose = (u, d) => !u.pin && unitWins(u, d).length > 0;
+
   function resolve(C, keys, unitsByKey) {
     return keys.map(k => { if (k.startsWith('meal:')) { const [, d, s, q] = k.split(':'); return placeholder(+d, s, q === 'q'); } return unitsByKey[k]; }).filter(Boolean);
   }
 
-  const api = { DAYS, DN, HOTEL, MEAL, MEALNAME, mealWin, startsForPins, t2m, m2t, parseWins, ctx, status, actWins, buildUnits, simulate, autoPlan, resolve, unitWins, unitStatus };
+  const api = { DAYS, DN, HOTEL, MEAL, MEALNAME, mealWin, startsForPins, bestDayOrder, swapOptions, travelOf, t2m, m2t, parseWins, ctx, status, actWins, buildUnits, simulate, autoPlan, resolve, unitWins, unitStatus };
   if (typeof module !== 'undefined') module.exports = api; else root.Planner = api;
 })(typeof window !== 'undefined' ? window : globalThis);
