@@ -159,7 +159,7 @@ function App({ boot }) {
       : wide ? html`<div class="split both"><div>${pickPane}</div><div class="planpane">${planPane}</div></div>`
       : cur === 'plan' ? planPane : pickPane}
   </div></main>
-  ${window.__standalone && html`<footer class="wrap" style=${{ padding: '10px 16px 40px', display: 'flex', gap: '10px', alignItems: 'center', flexWrap: 'wrap' }}><button class="btn sm" onClick=${() => window.__claudeKeyDialog()}>Claude API key</button><span class="hint" style=${{ margin: 0 }}>Running on its own, not in claude.ai. Picks are saved in this browser.</span></footer>`}
+  ${window.__standalone && html`<footer class="wrap" style=${{ padding: '10px 16px 40px' }}><span class="hint" style=${{ margin: 0 }}>Picks are saved in this browser on this device.</span></footer>`}
   ${draft && html`<${Draft} ...${{ draft, setDraft, setS, setToast }} />`}
   ${toast && html`<div class="toast" role="status">${toast}</div>`}`;
 }
@@ -446,9 +446,19 @@ ${cat}`;
     <textarea class="txt" id=${'note-' + who} value=${person.note} onInput=${e => setNote(e.target.value)} placeholder="e.g. matcha everything, a photo with the Gundam, cheap sneakers"></textarea>
     <div class="mini" style=${{ alignItems: 'center' }}>
       ${sample ? html`<button class="btn sun" disabled=${busy || !text} onClick=${go}>${busy ? html`<span class="spin"></span> Finding places` : 'Find places for this'}</button>` : null}
-      <span class="hint" style=${{ margin: 0 }}>${sample ? 'Type anything, then tap the button. Claude finds places for it, even ones that aren’t in our list yet.' : sample === null ? 'Words typed here match places already in the list. Add brand-new places from the Pick tab.' : ''}</span>
+      <span class="hint" style=${{ margin: 0 }}>${sample ? 'Type anything, then tap the button. Claude finds places for it, even ones that aren’t in our list yet.' : sample === null ? 'Type anything and matching places from our list show below, plus a Google Maps search.' : ''}</span>
     </div>
     ${err && html`<div class="cf">${err}</div>`}
+    ${sample === null && text && (() => {
+      const words = cravingWords(text);
+      const hits = words.length ? Object.values(ACT).filter(a => !a.fl && words.some(w => [a.n, a.s, a.w, (typeof ITAGS !== 'undefined' && ITAGS[a.id]) || ''].join(' ').toLowerCase().includes(w))).sort(byBuzz).slice(0, 5) : [];
+      return html`<div style=${{ display: 'grid', gap: '10px' }}>
+        ${hits.map(a => { const pk = S.picks[a.id]; return html`<div key=${a.id} class="idea"><${Icon} c=${a.c} />
+          <div style=${{ display: 'grid', gap: '6px' }}><h4>${a.n}</h4><div class="because">${(AREAS[a.a] || [''])[0]} · ${a.s}</div>
+            <div class="mini"><${MapBtn} a=${a} /><button class="btn sm" onClick=${() => setPick(a.id, { p: pk?.p === 'keen' ? undefined : 'keen' })}>${pk?.p === 'keen' ? 'Keen ✓' : 'Keen'}</button><button class="btn sm" onClick=${() => setPick(a.id, { p: pk?.p === 'must' ? undefined : 'must' })}>${pk?.p === 'must' ? 'Must ✓' : 'Must'}</button></div></div></div>`; })}
+        <div class="mini"><${MapBtn} a=${{ n: text, q: text.slice(0, 80) + ' near Shibuya Station Tokyo' }} label=${`Search “${text.length > 24 ? text.slice(0, 24) + '…' : text}” on Google Maps`} /></div>
+        <p class="hint" style=${{ margin: 0 }}>${hits.length ? 'From our list. ' : 'Nothing in our list matches yet. '}Found somewhere on Google Maps? Add it under “Got a place in mind?” on the Pick tab. For a food, add it under “Hungry for something?” and the plan finds it near wherever you are.</p>
+      </div>`; })()}
     ${res && html`<div style=${{ display: 'grid', gap: '10px' }}>
       <h3 style=${{ fontSize: '20px' }}>For “${res.q.length > 40 ? res.q.slice(0, 40) + '…' : res.q}”</h3>
       ${res.fresh.map((f, i) => { const c = CATS[f.c] ? f.c : 'sight'; return html`<div key=${'n' + i} class="idea"><${Icon} c=${c} />
