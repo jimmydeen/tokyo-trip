@@ -111,7 +111,7 @@ function App({ boot }) {
   AREAS.hotel = [hotel.name || 'Our hotel', hotel.lat, hotel.lng];
   const C = useMemo(() => P.ctx(AREAS, acts, S.weather, hotel), [acts, S.weather, hotel.name, hotel.lat, hotel.lng]);
   const ACT = C.ACT;
-  const sig = useMemo(() => JSON.stringify(['v7', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
+  const sig = useMemo(() => JSON.stringify(['v8', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
 
   // Re-plan whenever picks change; day moves and pins stay as constraints.
   useEffect(() => {
@@ -567,14 +567,14 @@ function PlanView({ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAl
   ${S.plan?.manual && html`<div class=${'banner ' + (nConf ? 'warn' : 'info')}><span>${nConf ? `Your reorder made ${nConf} clash${nConf > 1 ? 'es' : ''} (marked in red).` : 'Your reorder works, no clashes.'}</span><button class="btn sm" onClick=${replan}>Re-plan around my changes</button></div>`}
   ${anyLock && html`<div class="banner info"><span>Some picks are kept on the day you moved them to.</span><button class="btn sm" onClick=${clearLocks}>Let the planner choose</button></div>`}
   ${!nPicked && html`<div class="empty">Pick a few things first. Musts always go in, Keens fill the gaps.</div>`}
-  ${DAYS.map(d => html`<${Day} key=${d} ...${{ d, S, setS, sim: sims[d], ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best: best[d], swapStops, useOrder }} />`)}
+  ${DAYS.map(d => html`<${Day} key=${d} ...${{ d, S, setS, sim: sims[d], ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best: best[d], swapStops, useOrder, replanDay: replan }} />`)}
   ${S.plan?.uns?.length ? html`<div class="uns"><h3>Didn’t fit</h3><ul>${S.plan.uns.map(x => { const u = byKey[x.key]; if (!u) return null;
     return html`<li key=${x.key}><b style=${{ color: x.must ? 'var(--red)' : 'inherit' }}>${u.parts.map(p => p.n).join(' + ')}</b>${x.must ? ' (Must)' : ''}: ${x.reason}
       <div class="acts" style=${{ marginTop: '6px' }}>${DAYS.filter(dd => P.unitWins(u, dd).length).map(dd => html`<button key=${dd} onClick=${() => lockAll(u.ids, dd)}>Squeeze into ${DN[dd]}</button>`)}
       <button onClick=${() => u.ids.forEach(id => setPick(id, { p: undefined }))}>Drop it</button></div></li>`; })}</ul></div>` : null}`;
 }
 
-function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best, swapStops, useOrder }) {
+function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, mood, best, swapStops, useOrder, replanDay }) {
   const [name, sub] = DAYINFO[d];
   const wx = S.weather?.[d];
   const pickedIds = new Set(Object.keys(S.picks));
@@ -587,6 +587,7 @@ function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor,
         ${wx && html`<div class="wx"><span class=${'sunico' + (wx.rain >= 50 ? ' rain' : wx.cloud >= 50 ? ' cloud' : '')}></span>${wx.cond} ${wx.hi}° / ${wx.lo}° · rain ${wx.rain}%${wx.wind >= 25 ? ' · windy' : ''}<span class="note">· ${wx.note}</span></div>`}
         ${S.plan?.starts && S.plan.starts[d] < S.starts[d] && html`<div class="wx">Heading out at ${m2t(S.plan.starts[d])} to make a pinned time.</div>`}
         <label class="starttime">Start at<input id=${'start' + d} type="time" value=${m2t(S.starts[d]).padStart(5, '0')} onChange=${e => e.target.value && setS(s => ({ ...s, starts: { ...s.starts, [d]: t2m(e.target.value) } }))} /></label></div></div>
+    ${sim.missingMeals && sim.missingMeals.length ? html`<div class="banner warn" style=${{ marginBottom: '10px' }}><span>No ${sim.missingMeals.map(x => P.MEALNAME[x].toLowerCase()).join(' or ')} planned on this day.</span><button class="btn sm" onClick=${replanDay}>Fix it</button></div>` : null}
     ${best && (best.keys ? html`<div class="banner warn" style=${{ marginBottom: '10px' }}><span>${best.fixes > 0 ? `A different order clears ${best.fixes} clash${best.fixes > 1 ? 'es' : ''}` : best.save > 0 ? `A different order saves ${best.save} min of travel` : 'A different order fits opening hours and meals better'}.</span><button class="btn sm" onClick=${() => useOrder(d, best.keys)}>Use the best order</button></div>`
       : best.ok && sim.rows.length > 1 ? html`<div class="hint" style=${{ margin: '0 0 8px 4px' }}>✓ Best order for this day (least travel that still fits opening hours and meals).</div>` : null)}
     <div class="route">

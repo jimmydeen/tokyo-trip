@@ -12,6 +12,7 @@
   const LATEEND = 1620;     // 03:00 for night / late food
   const LEAVE30 = 960;      // must be back in Shibuya by 16:00 on the 30th
   const RANK = { o: 0, l: 1, u: 2, c: 3 };
+  const MEALSLOTS = { 28: ['L', 'D'], 29: ['L', 'D'], 30: ['L'] };   // meals every day must have
   const TRAVELW = 1.5;     // travel minutes count extra: zig-zagging across town wastes the day
 
   const t2m = s => { const [h, m] = String(s).split(':'); return (+h) * 60 + (+(m || 0)); };
@@ -149,10 +150,14 @@
       t = end; if (upos) { loc = u.area; pos = upos; }
     }
     const back = C.travelP(pos, H);
+    // a day without its lunch/dinner is never acceptable: score it as very bad so no step can drop a meal
+    const missingMeals = (MEALSLOTS[day] || []).filter(sl => !rows.some(r => r.slot === sl));
+    pen += missingMeals.length * 800;
+    for (const r of rows) if (r.u.quick) pen += 60;   // a 30-min quick meal is a last resort
     let endConf = null;
     if (day === 30 && t + back > LEAVE30) { endConf = `Back at the hotel at ${m2t(t + back)} — you need to leave for Narita by 16:00`; nconf++; }
     const load = units.reduce((a, u) => a + u.dur, 0);
-    return { rows, endConf, back, nconf, end: t, cost: (travelSum + back) * TRAVELW + wait * 0.35 + pen + load * load / 9000 };
+    return { rows, endConf, back, nconf, missingMeals, end: t, cost: (travelSum + back) * TRAVELW + wait * 0.35 + pen + load * load / 9000 };
   }
 
   function allowedDays(u, starts) {
@@ -184,7 +189,6 @@
     return `No room left on ${open.map(d => DN[d]).join(', ')} — drop a Keen or pin it`;
   }
 
-  const MEALSLOTS = { 28: ['L', 'D'], 29: ['L', 'D'], 30: ['L'] };
 
   // If a pin can't be reached from the hotel at the day's start time, start that day earlier (not before 6:00).
   function startsForPins(C, units, starts) {
