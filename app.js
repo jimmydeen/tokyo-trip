@@ -1,5 +1,5 @@
 {
-const { useState, useMemo, useEffect } = React;
+const { useState, useMemo, useEffect, useRef } = React;
 const html = htm.bind(React.createElement);
 const P = window.Planner;
 const { DAYS, DN, m2t, t2m } = P;
@@ -57,6 +57,71 @@ function Buzz({ a }) {
 }
 const avc = (trav, t) => AVC[Math.max(0, trav.indexOf(t)) % AVC.length];
 
+// Pack the plan into a link so it opens on the GitHub Pages copy (where printing works). It travels in the #hash, so it never reaches a server.
+const SITE = 'https://jimmydeen.github.io/tokyo-trip/';
+const packState = S => { const j = JSON.stringify({ v: 1, picks: S.picks, custom: S.custom, starts: S.starts, trav: S.trav, hotel: S.hotel, people: S.people, plan: S.plan }); return btoa(unescape(encodeURIComponent(j))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unpackState = t => { try { return JSON.parse(decodeURIComponent(escape(atob(t.replace(/-/g, '+').replace(/_/g, '/'))))); } catch (e) { return null; } };
+// claude.ai features (null on the website): resolve once, early, so a tap doesn't wait.
+const capCache = {};
+const useCap = name => (capCache[name] ??= (async () => { try { return (await window.claude?.use?.(name)) ?? null; } catch (e) { return null; } })());
+// Save a file: claude.ai's downloads when there, a normal browser download otherwise.
+async function saveFile(name, data, toast) {
+  const d = await useCap('downloads');
+  if (d) { try { await d.save({ filename: name, data }); toast?.(`Saved ${name}`); } catch (e) { if (e?.code !== 'declined') toast?.(`Couldn’t save ${name} here (${e?.code || 'error'})`); } return; }
+  try { const a = document.createElement('a'); a.href = URL.createObjectURL(data instanceof Blob ? data : new Blob([data])); a.download = name; document.body.appendChild(a); a.click(); a.remove(); toast?.(`Saved ${name}`); }
+  catch (e) { toast?.('Downloads are blocked here'); }
+}
+const loadScript = src => new Promise((ok, no) => { const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = no; document.head.appendChild(el); });
+// Turn the on-screen booklet into a real PDF file (text, clickable links), no print dialog needed.
+async function bookletPdf(root) {
+  if (!window.jspdf) await loadScript('https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js');
+  const doc = new window.jspdf.jsPDF({ unit: 'pt', format: 'a4' });
+  const M = 40, W = 595 - 2 * M, B = 842 - M; let y = M;
+  const clean = t => String(t || '').normalize('NFKD').replace(/[\u0300-\u036f]/g, '').replace(/[→➔]/g, '->').replace(/[–—]/g, '-').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/…/g, '...').replace(/•/g, '-').replace(/[^\x0a\x20-\x7e\xa0-\xff]/g, '').replace(/[ \t\n]+/g, ' ').trim();
+  const put = (text, o = {}) => {
+    const size = o.size || 9.5, x = M + (o.x || 0); text = clean(text); if (!text) return;
+    doc.setFont('helvetica', o.bold ? 'bold' : 'normal'); doc.setFontSize(size); doc.setTextColor(...(o.color || [25, 25, 25]));
+    const lh = size * 1.32;
+    for (const ln of doc.splitTextToSize(text, W - (o.x || 0))) { if (y + lh > B) { doc.addPage(); y = M; } doc.text(ln, x, y + size); if (o.url) doc.link(x, y, doc.getTextWidth(ln), lh, { url: o.url }); y += lh; }
+    y += o.after || 1;
+  };
+  const BLUE = [11, 79, 124], RED = [160, 16, 16];
+  const body = (el, x) => { let buf = '';
+    const flush = () => { if (buf.trim()) put(buf, { x, bold: true, size: 11.5 }); buf = ''; };
+    for (const n of el.childNodes) {
+      if (n.nodeType !== 1 || n.tagName !== 'DIV') { buf += (n.classList?.contains('bk-tag') ? '· ' : '') + n.textContent + ' '; continue; }
+      flush();
+      const go = n.classList.contains('bk-go'), warn = n.classList.contains('bk-warn');
+      const own = [...n.childNodes].filter(c => c.tagName !== 'A').map(c => c.textContent).join('').replace(/\s*·\s*$/, '');
+      if (own.replace(/[·\s]/g, '')) put(own, { x, bold: go || warn, color: go ? BLUE : warn ? RED : undefined });
+      for (const a of n.querySelectorAll('a')) put(a.textContent + ' >', { x, url: a.href, color: BLUE, size: 9 });
+    }
+    flush(); };
+  let firstDay = true;
+  for (const n of root.children) {
+    if (n.classList.contains('noprint')) continue;
+    if (n.classList.contains('bk-title')) put(n.textContent, { size: 20, bold: true, after: 4 });
+    else if (n.classList.contains('bk-sub') || n.classList.contains('bk-foot')) put(n.textContent, { size: 9, color: [90, 90, 90], after: 10 });
+    else if (n.tagName === 'SECTION') {
+      if (n.dataset.day) { if (!firstDay) { doc.addPage(); y = M; } firstDay = false; } else y += 14;
+      for (const c of n.children) {
+        if (c.tagName === 'H2') { put(c.textContent, { size: 15, bold: true }); doc.setDrawColor(40, 40, 40); doc.setLineWidth(1.2); doc.line(M, y + 1, M + W, y + 1); y += 8; }
+        else if (c.classList.contains('bk-stop')) {
+          if (y > B - 90) { doc.addPage(); y = M; }
+          const t = c.querySelector('.bk-time'), y0 = y;
+          put(t.firstChild?.textContent, { bold: true, size: 11 }); const sm = t.querySelector('small'); if (sm) put(sm.textContent, { size: 8, color: [90, 90, 90] });
+          const yT = y, pg = doc.getNumberOfPages(); y = y0;
+          body(c.children[1], 58);
+          if (doc.getNumberOfPages() === pg) y = Math.max(y, yT);
+          doc.setDrawColor(200, 200, 200); doc.setLineWidth(0.5); doc.line(M, y + 3, M + W, y + 3); y += 9;
+        }
+        else put(c.textContent, { bold: c.classList.contains('bk-fixed'), after: 4 });
+      }
+    }
+  }
+  return doc.output('blob');
+}
+window.__bookletPdf = bookletPdf;   // used by the export check
 function load() { try { return JSON.parse(localStorage.getItem(KEY) || 'null'); } catch (e) { return null; } }
 function fresh() { return { hotel: { ...HOTEL0 }, weather: WEATHER0, people: JSON.parse(JSON.stringify(PEOPLE0)), ideas: null, picks: JSON.parse(JSON.stringify(STARTER)), custom: [], starts: { ...START0 }, trav: TRAV0, plan: null, starter: true }; }
 
@@ -103,7 +168,25 @@ function App({ boot }) {
   const [draft, setDraft] = useState(null);
   const [wide, setWide] = useState(() => matchMedia('(min-width:1080px)').matches);
   useEffect(() => { const m = matchMedia('(min-width:1080px)'); const f = () => setWide(m.matches); m.addEventListener('change', f); return () => m.removeEventListener('change', f); }, []);
-  useEffect(() => { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) {} window.claude?.hot?.snapshot?.(() => S); }, [S]);
+  // Saving: this browser always; plus the claude.ai account when inside claude.ai (its own storage isn't kept reliably there).
+  const [cloud, setCloud] = useState(window.__standalone ? null : 'loading');
+  const dbRef = useRef(null), first = useRef(true);
+  useEffect(() => { useCap('downloads'); let off = false; const t = setTimeout(() => { if (!dbRef.current && !off) setCloud(c => c === 'loading' ? 'off' : c); }, 12000);
+    (async () => { const db = await useCap('db'); if (off) return; if (!db) { setCloud(window.__standalone ? null : 'off'); return; }
+      try { const snap = await db.doc('trip/state').get(); if (off) return;
+        if (!snap.exists && snap.metadata?.fromCache) { setCloud('off'); return; }   // couldn't reach the saved copy: don't overwrite it
+        const localAt = +(localStorage.getItem(KEY + '.at') || 0);
+        if (snap.exists) { const d = snap.data(); if (d.at > localAt && d.json) { const got = JSON.parse(d.json); setS(s => ({ ...s, ...got })); } }
+        dbRef.current = db; setCloud('saved');
+      } catch (e) { setCloud('off'); } })();
+    return () => { off = true; clearTimeout(t); }; }, []);
+  useEffect(() => {
+    const now = Date.now();
+    try { localStorage.setItem(KEY, JSON.stringify(S)); if (!first.current) localStorage.setItem(KEY + '.at', String(now)); } catch (e) {}
+    first.current = false; window.claude?.hot?.snapshot?.(() => S);
+    const db = dbRef.current; if (!db) return;
+    const t = setTimeout(() => { setCloud('saving'); db.doc('trip/state').set({ json: JSON.stringify(S), at: now }).then(() => setCloud('saved'), () => setCloud('off')); }, 1200);
+    return () => clearTimeout(t); }, [S]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 3200); return () => clearTimeout(t); }, [toast]);
 
   const acts = useMemo(() => [...CATALOG, ...S.custom], [S.custom]);
@@ -167,11 +250,12 @@ function App({ boot }) {
     ${cur === 'crew' ? html`<${CrewView} ...${{ S, setS, ACT, setPick, setToast, goPlan: () => setTab(wide ? 'pick' : 'plan') }} />`
       : cur === 'book' ? html`<${BookView} ...${{ S, ACT }} />`
       : cur === 'map' ? html`<${MapView} ...${{ S, C, sims, setToast }} />`
-      : cur === 'pdf' ? html`<${Booklet} ...${{ S, ACT, C, sims }} />`
+      : cur === 'pdf' ? html`<${Booklet} ...${{ S, ACT, C, sims, setToast }} />`
       : wide ? html`<div class="split both"><div>${pickPane}</div><div class="planpane">${planPane}</div></div>`
       : cur === 'plan' ? planPane : pickPane}
   </div></main>
-  ${window.__standalone && html`<footer class="wrap" style=${{ padding: '10px 16px 40px' }}><span class="hint" style=${{ margin: 0 }}>Picks are saved in this browser on this device.</span></footer>`}
+  <footer class="wrap" style=${{ padding: '10px 16px 40px' }}><span class="hint" style=${{ margin: 0 }}>${window.__standalone ? 'Picks are saved in this browser on this device.'
+    : cloud === 'saved' ? '✓ Everything (picks, pins, own places, plan) is saved to your claude.ai account.' : cloud === 'saving' ? 'Saving…' : cloud === 'loading' ? 'Loading your saved trip…' : 'Couldn’t reach your saved trip just now: changes are kept in this browser only.'}</span></footer>
   ${draft && html`<${Draft} ...${{ draft, setDraft, setS, setToast }} />`}
   ${toast && html`<div class="toast" role="status">${toast}</div>`}`;
 }
@@ -825,9 +909,11 @@ function MapView({ S, C, sims, setToast }) {
   };
   const csv = ds => {
     const esc = v => { const t = String(v ?? ''); return /[",\n]/.test(t) ? '"' + t.replace(/"/g, '""') + '"' : t; };
-    const rows = [['Label', 'Day', 'Order', 'Time', 'Name', 'Place', 'Who']];
-    for (const d of ds) for (const x of stopsOf(sims, d)) rows.push([`${d}-${x.n}${x.sub} ${x.p.n}`, DN[d], `${x.n}${x.sub}`, `${m2t(x.start)}–${m2t(x.end)}`, x.p.n, placeQ(x.p), x.who ? x.who.join(' ') : 'Everyone']);
-    rows.push([`Hotel: ${AREAS.hotel[0]}`, 'All', '0', '', AREAS.hotel[0], AREAS.hotel[0] + ' Tokyo', '']);
+    const H = C.A.hotel;
+    const rows = [['Label', 'Latitude', 'Longitude', 'Day', 'Time', 'Who', 'Notes', 'Google Maps']];
+    for (const d of ds) for (const x of stopsOf(sims, d)) { const A = C.A[x.p.a] || H;
+      rows.push([`${x.n}${x.sub}. ${x.p.n}`, x.p.lat || A.lat, x.p.lng || A.lng, DN[d], `${m2t(x.start)}-${m2t(x.end)}`, x.who ? x.who.join(' ') : 'Everyone', [x.p.b, x.p.fb ? 'Plan B: ' + x.p.fb : ''].filter(Boolean).join(' · '), mapsQ({ ...x.p, q: placeQ(x.p) })]); }
+    rows.push([`H. ${AREAS.hotel[0]}`, H.lat, H.lng, 'All', '', '', 'Our hotel', mapsQ({ n: AREAS.hotel[0], q: AREAS.hotel[0] })]);
     return rows.map(r => r.map(esc).join(',')).join('\n');
   };
   // KML for Google My Maps: exact pins, numbered names, day colours, times and links in each description.
@@ -852,12 +938,9 @@ function MapView({ S, C, sims, setToast }) {
     out += `<Placemark><name>${x('H. ' + AREAS.hotel[0])}</name><styleUrl>#h</styleUrl><Point><coordinates>${H.lng},${H.lat},0</coordinates></Point></Placemark></Document></kml>`;
     return out;
   };
-  const save = (text, name, type) => {
-    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setToast(`Saved ${name}`); }
-    catch (e) { navigator.clipboard?.writeText(text).then(() => setToast('Download blocked here, so it was copied instead')); }
-  };
   window.__jtripKml = kml;   // used by the export check
-  const download = ds => save(kml(ds), `tokyo-${ds.length > 1 ? 'all-days' : 'dec-' + ds[0]}.kml`, 'application/vnd.google-earth.kml+xml');
+  const mapFile = !window.__standalone ? 'csv' : 'kml';   // claude.ai only lets pages save .csv, not .kml; My Maps takes both
+  const download = ds => { const name = `tokyo-${ds.length > 1 ? 'all-days' : 'dec-' + ds[0]}.${mapFile}`; saveFile(name, mapFile === 'csv' ? csv(ds) : kml(ds), setToast); };
   const copy = ds => navigator.clipboard?.writeText(csv(ds)).then(() => setToast('Copied as CSV.'), () => setToast('Couldn’t copy here'));
   return html`<div>
     <div class="sectionhead"><h2>Where we’re going</h2></div>
@@ -895,7 +978,7 @@ function MapView({ S, C, sims, setToast }) {
       <div class="mini">${DAYS.map(d => html`<button key=${d} class="btn sm" onClick=${() => download([d])}>${DN[d]} map file</button>`)}<button class="btn sm" onClick=${() => download(DAYS)}>All days in one file</button></div>
       <ol class="steps"><li>Download the three day files (on a computer is easiest).</li>
         <li>Open <a href="https://www.google.com/maps/d/" target="_blank" rel="noopener">Google My Maps</a>, tap <b>Create a new map</b> and name it “Tokyo”.</li>
-        <li>In the first layer tap <b>Import</b> and choose the Mon 28 file. Then <b>Add layer</b> → Import Tue 29, and again for Wed 30.</li>
+        <li>In the first layer tap <b>Import</b> and choose the Mon 28 file. Then <b>Add layer</b> → Import Tue 29, and again for Wed 30.${mapFile === 'csv' ? html` When asked, tick <b>Latitude</b> and <b>Longitude</b> for the position, and <b>Label</b> for the title.` : null}</li>
         <li>On your phone, open the Google Maps app → <b>Saved</b> → <b>Maps</b> → Tokyo. Tap the layers button to show one day at a time.</li>
         <li>Share it with the family from My Maps (<b>Share</b>) so everyone has it on their phone.</li></ol>
       <p class="hint" style=${{ margin: 0 }}>Re-download and re-import if you change the plan: the map is a snapshot.</p>
@@ -953,7 +1036,9 @@ function WxRefresh({ setS, setToast, asof }) {
 
 /* ---------------- BOOK NOW ---------------- */
 // ---------- PDF booklet: the whole plan with alternatives and how to get to each stop ----------
-function Booklet({ S, ACT, C, sims }) {
+function Booklet({ S, ACT, C, sims, setToast }) {
+  const ref = useRef(null); const [busy, setBusy] = useState(false);
+  const pdf = async () => { setBusy(true); try { const blob = await bookletPdf(ref.current); await saveFile('Tokyo plan 28-30 Dec.pdf', blob, setToast); } catch (e) { setToast('Couldn’t make the PDF: ' + (e?.message || 'error')); } setBusy(false); };
   if (!sims || !S.plan) return html`<div class="empty">Drawing the route…</div>`;
   const H = { lat: C.A.hotel.lat, lng: C.A.hotel.lng, name: AREAS.hotel[0] };
   const at = (p, fromArea) => { const a = p.craving ? fromArea : p.a; const A = C.A[a] || C.A.hotel; return { lat: p.lat || A.lat, lng: p.lng || A.lng }; };
@@ -967,13 +1052,13 @@ function Booklet({ S, ACT, C, sims }) {
   const uns = (S.plan.uns || []).filter(x => x.key);
   const unitByKey = {}; for (const d of DAYS) for (const u of dayUnits[d]) unitByKey[u.key] = u;
   const booking = Object.keys(S.picks).map(k => ACT[k]).filter(a => a && (a.ls || /book|ticket|reserv|wristband|cancellation/i.test(a.b || '')));
-  return html`<div class="booklet">
-    <div class="noprint banner info" style=${{ marginBottom: '14px' }}><span>This is the printable version of your plan. Tap <b>Save as PDF</b>, then choose “Save as PDF” as the printer. Links stay clickable in the PDF.</span>
-      <button class="btn sm red" onClick=${() => { try { window.print(); } catch (e) {} }}>Save as PDF</button></div>
-    <p class="noprint hint" style=${{ marginTop: '-6px' }}>If nothing opens inside claude.ai, use the GitHub Pages version: printing works there.</p>
+  return html`<div class="booklet" ref=${ref}>
+    <div class="noprint banner info" style=${{ marginBottom: '14px' }}><span>Your whole plan as a PDF: times, how to get to each stop, alternatives and booking tips. Links stay clickable.</span>
+      <div class="mini"><button class="btn sm red" disabled=${busy} onClick=${pdf}>${busy ? 'Making the PDF…' : 'Download PDF'}</button>${window.__standalone ? html`<button class="btn sm" onClick=${() => window.print()}>Print</button>` : null}</div></div>
+    ${window.__imported ? html`<p class="noprint hint" style=${{ marginTop: '-6px' }}>Loaded your plan from claude.ai. It’s also saved in this browser now.</p>` : null}
     <h1 class="bk-title">Tokyo · 28–30 December 2026</h1>
     <p class="bk-sub">${S.trav.join(', ')} · staying at ${AREAS.hotel[0]} · Fly in PUS→NRT Mon 28 (lands 11:35) · Fly out NRT→PUS Wed 30, 19:40</p>
-    ${DAYS.map(d => { const sim = sims[d]; const wx = S.weather?.[d]; let prev = H, prevQ = AREAS.hotel[0] + ' Tokyo', prevArea = 'hotel'; return html`<section key=${d} class="bk-day">
+    ${DAYS.map(d => { const sim = sims[d]; const wx = S.weather?.[d]; let prev = H, prevQ = AREAS.hotel[0] + ' Tokyo', prevArea = 'hotel'; return html`<section key=${d} class="bk-day" data-day=${d}>
       <h2><span class="dot big" style=${{ background: DAYCOL[d] }}></span>${DN[d]} ${wx ? html`<small> · ${wx.cond}, ${wx.hi}°/${wx.lo}°, rain ${wx.rain}%</small>` : null}</h2>
       ${d === 28 ? html`<div class="bk-fixed">11:35 Land at Narita. Narita Express or Skyliner to Shibuya (about 2.5 h with immigration). Drop bags at ${AREAS.hotel[0]}.</div>` : html`<div class="bk-fixed">${m2t(startOf(d))} Head out from ${AREAS.hotel[0]}.</div>`}
       ${sim.rows.map((r, i) => { const u = r.u;
@@ -1033,6 +1118,8 @@ function BookView({ S, ACT }) {
 
 function start(data) {
   let boot = data && data.picks ? data : load();
+  const m = location.hash.match(/^#(\w+)&s=([\w-]+)/);
+  if (m) { const got = unpackState(m[2]); if (got && got.picks) { boot = { ...(boot || {}), ...got }; window.__imported = true; } try { history.replaceState(null, '', '#' + m[1]); } catch (e) {} }
   if (!boot || !boot.picks) boot = fresh();
   boot.custom = (boot.custom || []).map(fixCraving);
   const f = fresh();
