@@ -94,9 +94,9 @@ function City() {
 
 function App({ boot }) {
   const [S, setS] = useState(boot);
-  const [tab, setTabRaw] = useState(() => ['crew', 'pick', 'plan', 'map', 'book'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'crew');
+  const [tab, setTabRaw] = useState(() => ['crew', 'pick', 'plan', 'map', 'book', 'pdf'].includes(location.hash.slice(1)) ? location.hash.slice(1) : 'crew');
   const setTab = k => { setTabRaw(k); try { history.replaceState(null, '', '#' + k); } catch (e) {} };
-  useEffect(() => { const f = () => { const h = location.hash.slice(1); if (['crew', 'pick', 'plan', 'map', 'book'].includes(h)) setTabRaw(h); }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
+  useEffect(() => { const f = () => { const h = location.hash.slice(1); if (['crew', 'pick', 'plan', 'map', 'book', 'pdf'].includes(h)) setTabRaw(h); }; addEventListener('hashchange', f); return () => removeEventListener('hashchange', f); }, []);
   const [cat, setCat] = useState('all');
   const [q, setQ] = useState('');
   const [toast, setToast] = useState(null);
@@ -150,7 +150,7 @@ function App({ boot }) {
 
   const pickPane = html`<${PickView} ...${{ S, ACT, cat, setCat, q, setQ, setPick, setS, setDraft }} />`;
   const planPane = html`<${PlanView} ...${{ S, setS, ACT, C, sims, byKey, dayOf, reorder, replan, lockAll, setPick, swap, addFor, settle, clearLocks, setToast, nPicked }} />`;
-  const tabs = [['crew', 'Our crew'], ['pick', wide ? 'Pick & plan' : 'Pick', nPicked], ...(wide ? [] : [['plan', 'Plan', planned]]), ['map', 'Map'], ['book', 'Book now']];
+  const tabs = [['crew', 'Our crew'], ['pick', wide ? 'Pick & plan' : 'Pick', nPicked], ...(wide ? [] : [['plan', 'Plan', planned]]), ['map', 'Map'], ['book', 'Book now'], ['pdf', 'PDF']];
   const cur = wide && tab === 'plan' ? 'pick' : tab;
 
   return html`
@@ -167,6 +167,7 @@ function App({ boot }) {
     ${cur === 'crew' ? html`<${CrewView} ...${{ S, setS, ACT, setPick, setToast, goPlan: () => setTab(wide ? 'pick' : 'plan') }} />`
       : cur === 'book' ? html`<${BookView} ...${{ S, ACT }} />`
       : cur === 'map' ? html`<${MapView} ...${{ S, C, sims, setToast }} />`
+      : cur === 'pdf' ? html`<${Booklet} ...${{ S, ACT, C, sims }} />`
       : wide ? html`<div class="split both"><div>${pickPane}</div><div class="planpane">${planPane}</div></div>`
       : cur === 'plan' ? planPane : pickPane}
   </div></main>
@@ -829,12 +830,35 @@ function MapView({ S, C, sims, setToast }) {
     rows.push([`Hotel: ${AREAS.hotel[0]}`, 'All', '0', '', AREAS.hotel[0], AREAS.hotel[0] + ' Tokyo', '']);
     return rows.map(r => r.map(esc).join(',')).join('\n');
   };
-  const download = ds => {
-    const text = csv(ds); const name = `tokyo-${ds.length > 1 ? 'all-days' : 'dec-' + ds[0]}.csv`;
-    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setToast(`Saved ${name}`); }
-    catch (e) { navigator.clipboard?.writeText(text).then(() => setToast('Copied the CSV. Paste it into a file to import.')); }
+  // KML for Google My Maps: exact pins, numbered names, day colours, times and links in each description.
+  const kml = ds => {
+    const x = t => String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
+    const col = d => { const h = DAYCOL[d].slice(1); return 'ff' + h.slice(4, 6) + h.slice(2, 4) + h.slice(0, 2); };   // KML is aabbggrr
+    const H = C.A.hotel; let out = '<?xml version="1.0" encoding="UTF-8"?>\n<kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Tokyo 28–30 Dec</name>';
+    for (const d of ds) out += `<Style id="d${d}"><IconStyle><color>${col(d)}</color><scale>1.2</scale></IconStyle><LineStyle><color>${col(d)}</color><width>4</width></LineStyle></Style>`;
+    out += `<Style id="h"><IconStyle><color>ff28c9ff</color><scale>1.3</scale></IconStyle></Style>`;
+    for (const d of ds) {
+      out += `<Folder><name>${x(DN[d])}</name>`;
+      const line = [[H.lng, H.lat]];
+      for (const s of stopsOf(sims, d)) {
+        const A = C.A[s.p.a] || H; const lat = s.p.lat || A.lat, lng = s.p.lng || A.lng; if (!s.sub || s.sub === 'a') line.push([lng, lat]);
+        const desc = [`${DN[d]} ${m2t(s.start)}–${m2t(s.end)}`, s.who ? 'Who: ' + s.who.join(', ') : '', s.p.s || '', s.p.b || '', s.p.fb ? 'Plan B: ' + s.p.fb : '', s.p.lat ? '' : 'Pin is approximate (neighbourhood).', mapsQ({ ...s.p, q: placeQ(s.p) })].filter(Boolean).join('\n');
+        out += `<Placemark><name>${x(`${s.n}${s.sub}. ${s.p.n}`)}</name><description>${x(desc)}</description><styleUrl>#d${d}</styleUrl><Point><coordinates>${lng},${lat},0</coordinates></Point></Placemark>`;
+      }
+      line.push([H.lng, H.lat]);
+      if (line.length > 2) out += `<Placemark><name>${x(DN[d] + ' route')}</name><styleUrl>#d${d}</styleUrl><LineString><tessellate>1</tessellate><coordinates>${line.map(c => c.join(',') + ',0').join(' ')}</coordinates></LineString></Placemark>`;
+      out += '</Folder>';
+    }
+    out += `<Placemark><name>${x('H. ' + AREAS.hotel[0])}</name><styleUrl>#h</styleUrl><Point><coordinates>${H.lng},${H.lat},0</coordinates></Point></Placemark></Document></kml>`;
+    return out;
   };
-  const copy = ds => navigator.clipboard?.writeText(csv(ds)).then(() => setToast('Copied. Paste into a .csv file to import.'), () => setToast('Couldn’t copy here'));
+  const save = (text, name, type) => {
+    try { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); setToast(`Saved ${name}`); }
+    catch (e) { navigator.clipboard?.writeText(text).then(() => setToast('Download blocked here, so it was copied instead')); }
+  };
+  window.__jtripKml = kml;   // used by the export check
+  const download = ds => save(kml(ds), `tokyo-${ds.length > 1 ? 'all-days' : 'dec-' + ds[0]}.kml`, 'application/vnd.google-earth.kml+xml');
+  const copy = ds => navigator.clipboard?.writeText(csv(ds)).then(() => setToast('Copied as CSV.'), () => setToast('Couldn’t copy here'));
   return html`<div>
     <div class="sectionhead"><h2>Where we’re going</h2></div>
     <div class="chips" role="group" aria-label="Show day">
@@ -867,12 +891,14 @@ function MapView({ S, C, sims, setToast }) {
     </section>`; })}
     <section class="maplist">
       <h3>Keep it as a Google map</h3>
-      <p class="fb">Google My Maps makes a proper Google map with every stop pinned and labelled, and you can switch each day on and off. Import one file per day so each day gets its own layer.</p>
-      <div class="mini">${DAYS.map(d => html`<button key=${d} class="btn sm" onClick=${() => download([d])}>${DN[d]} file</button>`)}<button class="btn sm" onClick=${() => download(DAYS)}>All days in one file</button><button class="btn sm" onClick=${() => copy(DAYS)}>Copy as text</button></div>
-      <ol class="steps"><li>Open <a href="https://www.google.com/maps/d/" target="_blank" rel="noopener">Google My Maps</a> and tap <b>Create a new map</b>.</li>
-        <li>In the first layer tap <b>Import</b> and choose the Mon 28 file. Pick <b>Place</b> for the location and <b>Label</b> for the title.</li>
-        <li><b>Add layer</b> and import Tue 29, then again for Wed 30. Tick a layer on or off to filter by day.</li>
-        <li>Open it on your phones in the Google Maps app, under <b>Saved → Maps</b>.</li></ol>
+      <p class="fb">Google My Maps turns these files into a real Google map: every stop pinned at its spot and numbered in visit order, in its day’s colour, with the time, booking tip and plan B when you tap it. One file per day becomes one layer, so you can switch days on and off.</p>
+      <div class="mini">${DAYS.map(d => html`<button key=${d} class="btn sm" onClick=${() => download([d])}>${DN[d]} map file</button>`)}<button class="btn sm" onClick=${() => download(DAYS)}>All days in one file</button></div>
+      <ol class="steps"><li>Download the three day files (on a computer is easiest).</li>
+        <li>Open <a href="https://www.google.com/maps/d/" target="_blank" rel="noopener">Google My Maps</a>, tap <b>Create a new map</b> and name it “Tokyo”.</li>
+        <li>In the first layer tap <b>Import</b> and choose the Mon 28 file. Then <b>Add layer</b> → Import Tue 29, and again for Wed 30.</li>
+        <li>On your phone, open the Google Maps app → <b>Saved</b> → <b>Maps</b> → Tokyo. Tap the layers button to show one day at a time.</li>
+        <li>Share it with the family from My Maps (<b>Share</b>) so everyone has it on their phone.</li></ol>
+      <p class="hint" style=${{ margin: 0 }}>Re-download and re-import if you change the plan: the map is a snapshot.</p>
     </section>
   </div>`;
 }
@@ -926,6 +952,64 @@ function WxRefresh({ setS, setToast, asof }) {
 }
 
 /* ---------------- BOOK NOW ---------------- */
+// ---------- PDF booklet: the whole plan with alternatives and how to get to each stop ----------
+function Booklet({ S, ACT, C, sims }) {
+  if (!sims || !S.plan) return html`<div class="empty">Drawing the route…</div>`;
+  const H = { lat: C.A.hotel.lat, lng: C.A.hotel.lng, name: AREAS.hotel[0] };
+  const at = (p, fromArea) => { const a = p.craving ? fromArea : p.a; const A = C.A[a] || C.A.hotel; return { lat: p.lat || A.lat, lng: p.lng || A.lng }; };
+  const startOf = d => (S.plan.starts && S.plan.starts[d]) ?? S.starts[d];
+  const dayUnits = Object.fromEntries(DAYS.map(d => [d, sims[d].rows.map(r => r.u)]));
+  const mood = P.swapOptions(C, dayUnits, Object.fromEntries(DAYS.map(d => [d, startOf(d)])));
+  const nm = {}; for (const d of DAYS) for (const u of dayUnits[d]) if (!u.ph) nm[u.key] = u.parts.map(p => p.n).join(' + ');
+  const nearFood = (area, slot, n = 3) => Object.values(ACT).filter(a => a.c === 'food' && !a.fl && (a.m || '').includes(slot) && !S.picks[a.id]).map(a => [a, C.dist(area, a.a)]).filter(x => x[1] < 2).sort((x, y) => x[1] - y[1]).slice(0, n).map(x => x[0].n);
+  const how = (from, to) => { const r = Transit.route(from, to); return r ? Transit.describe(r) : ''; };
+  const dirUrl = (fromQ, toQ) => `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(fromQ)}&destination=${encodeURIComponent(toQ)}&travelmode=transit`;
+  const uns = (S.plan.uns || []).filter(x => x.key);
+  const unitByKey = {}; for (const d of DAYS) for (const u of dayUnits[d]) unitByKey[u.key] = u;
+  const booking = Object.keys(S.picks).map(k => ACT[k]).filter(a => a && (a.ls || /book|ticket|reserv|wristband|cancellation/i.test(a.b || '')));
+  return html`<div class="booklet">
+    <div class="noprint banner info" style=${{ marginBottom: '14px' }}><span>This is the printable version of your plan. Tap <b>Save as PDF</b>, then choose “Save as PDF” as the printer. Links stay clickable in the PDF.</span>
+      <button class="btn sm red" onClick=${() => { try { window.print(); } catch (e) {} }}>Save as PDF</button></div>
+    <p class="noprint hint" style=${{ marginTop: '-6px' }}>If nothing opens inside claude.ai, use the GitHub Pages version: printing works there.</p>
+    <h1 class="bk-title">Tokyo · 28–30 December 2026</h1>
+    <p class="bk-sub">${S.trav.join(', ')} · staying at ${AREAS.hotel[0]} · Fly in PUS→NRT Mon 28 (lands 11:35) · Fly out NRT→PUS Wed 30, 19:40</p>
+    ${DAYS.map(d => { const sim = sims[d]; const wx = S.weather?.[d]; let prev = H, prevQ = AREAS.hotel[0] + ' Tokyo', prevArea = 'hotel'; return html`<section key=${d} class="bk-day">
+      <h2><span class="dot big" style=${{ background: DAYCOL[d] }}></span>${DN[d]} ${wx ? html`<small> · ${wx.cond}, ${wx.hi}°/${wx.lo}°, rain ${wx.rain}%</small>` : null}</h2>
+      ${d === 28 ? html`<div class="bk-fixed">11:35 Land at Narita. Narita Express or Skyliner to Shibuya (about 2.5 h with immigration). Drop bags at ${AREAS.hotel[0]}.</div>` : html`<div class="bk-fixed">${m2t(startOf(d))} Head out from ${AREAS.hotel[0]}.</div>`}
+      ${sim.rows.map((r, i) => { const u = r.u;
+        if (u.ph) { const ideas = nearFood(r.from, u.ph); return html`<div key=${i} class="bk-stop meal"><div class="bk-time">${m2t(r.start)}</div><div>
+          <b>${u.quick ? 'Quick ' + P.MEALNAME[u.ph].toLowerCase() : P.MEALNAME[u.ph]} near ${nearName(r.from)}</b>${ideas.length ? html`<div>Ideas nearby: ${ideas.join(' · ')}</div>` : null}
+          <div><a href=${mapsQ({ n: 'food', q: `${P.MEALNAME[u.ph].toLowerCase()} near ${nearQ(r.from)}` })}>Search food nearby on Google Maps</a></div></div></div>`; }
+        const parts = u.parts; const p0 = parts[0]; const to = at(p0, r.from); const toQ = placeQ(p0.craving ? { ...p0, q: `${p0.craving} near ${nearQ(r.from)}` } : p0);
+        const go = how(prev, to); const fromQ = prevQ; prev = to; prevQ = toQ;
+        const alts = [...(p0.sw || []).map(id => ACT[id]?.n).filter(Boolean)];
+        const trades = (mood[u.key] || []).slice(0, 3).map(o => `${nm[o.with]}${o.d !== o.e ? ' (' + DN[o.e] + ')' : ''}`);
+        const st = Transit.nearest(to.lat, to.lng, 1)[0];
+        return html`<div key=${i} class="bk-stop">
+          <div class="bk-time">${m2t(r.start)}<br /><small>to ${m2t(r.end)}</small></div>
+          <div>
+            <div class="bk-go">Getting there: ${go || 'Walk'} · <a href=${dirUrl(fromQ, toQ)}>Directions</a></div>
+            <b class="bk-name">${parts.map(p => p.n).join('  |  ')}</b> ${u.must ? html`<span class="bk-tag">Must</span>` : null}${u.pin ? html`<span class="bk-tag">Pinned</span>` : null}
+            <div>${(AREAS[p0.a] || [''])[0]}${p0.s ? ' · ' + p0.s : ''}${st ? ` · nearest station ${st.name} (${st.lines.slice(0, 3).join(', ')})` : ''}</div>
+            ${u.whoParts ? html`<div>Split up: ${parts.map((p, j) => `${u.whoParts[j].join(', ')} → ${p.n}`).join('; ')}</div>` : u.who ? html`<div>Who: ${u.who.join(', ')}</div>` : null}
+            ${r.status !== 'o' ? html`<div class="bk-warn">${r.status === 'u' ? 'Year-end hours unconfirmed: check before going.' : 'Likely open: confirm the day before.'}</div>` : null}
+            ${r.conf.map((c, j) => html`<div key=${j} class="bk-warn">${c}</div>`)}
+            ${p0.b ? html`<div>Booking / queue: ${p0.b}</div>` : null}
+            ${p0.note ? html`<div>Note: ${p0.note}</div>` : null}
+            ${alts.length ? html`<div>Alternatives: ${alts.join(' · ')}</div>` : null}
+            ${p0.fb ? html`<div>Plan B if shut or queue too long: ${p0.fb}</div>` : null}
+            ${trades.length ? html`<div>Not feeling it? Can trade places with: ${trades.join(' · ')}</div>` : null}
+            <div><a href=${mapsQ({ ...p0, q: toQ })}>Open in Google Maps</a></div>
+          </div></div>`; })}
+      ${d === 30 ? html`<div class="bk-fixed">Back to the hotel: ${how(prev, H) || 'walk'}. Leave by 16:00 for Narita (Narita Express about 80 min, at NRT by 17:40). Tax-free customs kiosk before check-in.</div>`
+        : html`<div class="bk-fixed">Back to ${AREAS.hotel[0]}: ${how(prev, H) || 'walk'}. About ${m2t(sim.end + sim.back)}.</div>`}
+    </section>`; })}
+    ${uns.length ? html`<section class="bk-day"><h2>Didn’t fit</h2>${uns.map(x => html`<div key=${x.key}>• ${(ACT[x.key] || unitByKey[x.key]?.parts?.[0] || { n: x.key }).n}: ${x.reason}</div>`)}</section>` : null}
+    ${booking.length ? html`<section class="bk-day"><h2>Book ahead</h2>${booking.map(a => html`<div key=${a.id}>• <b>${a.n}</b>: ${a.b}</div>`)}</section>` : null}
+    <p class="bk-foot">Directions are suggestions from the main lines at each station, not timetables: tap Directions for live times. Made with the family trip planner.</p>
+  </div>`;
+}
+
 function BookView({ S, ACT }) {
   const picked = Object.keys(S.picks).map(k => ACT[k]).filter(Boolean);
   const urgent = picked.filter(a => a.ls || /book|ticket|reserv|wristband|cancellation/i.test(a.b || ''));
