@@ -111,7 +111,7 @@ function App({ boot }) {
   AREAS.hotel = [hotel.name || 'Our hotel', hotel.lat, hotel.lng];
   const C = useMemo(() => P.ctx(AREAS, acts, S.weather, hotel), [acts, S.weather, hotel.name, hotel.lat, hotel.lng]);
   const ACT = C.ACT;
-  const sig = useMemo(() => JSON.stringify(['v5', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
+  const sig = useMemo(() => JSON.stringify(['v7', S.picks, S.custom.map(c => c.id + c.a + c.h + c.d + c.y), S.starts, S.trav, S.weather, S.hotel]), [S.picks, S.custom, S.starts, S.trav, S.weather, S.hotel]);
 
   // Re-plan whenever picks change; day moves and pins stay as constraints.
   useEffect(() => {
@@ -124,7 +124,7 @@ function App({ boot }) {
   const byKey = useMemo(() => Object.fromEntries(units.map(u => [u.key, u])), [units]);
   const sims = useMemo(() => {
     if (!S.plan) return null; const o = {};
-    for (const d of DAYS) o[d] = P.simulate(C, d, P.resolve(C, S.plan.days[d] || [], byKey), S.starts[d]);
+    for (const d of DAYS) o[d] = P.simulate(C, d, P.resolve(C, S.plan.days[d] || [], byKey), (S.plan.starts && S.plan.starts[d]) ?? S.starts[d]);
     return o;
   }, [S.plan, byKey, C, S.starts]);
   const dayOf = id => { if (!S.plan) return null; for (const d of DAYS) if ((S.plan.days[d] || []).some(k => k.split('+').includes(id))) return d; return null; };
@@ -554,10 +554,11 @@ function Day({ d, S, setS, sim, ACT, C, reorder, lockAll, setPick, swap, addFor,
     <div class="sign"><div class="num">${d}<small>${name}</small></div>
       <div><div class="dn">${sim.rows.filter(r => !r.u.ph).length} stops · ${sub}</div>
         ${wx && html`<div class="wx"><span class=${'sunico' + (wx.rain >= 50 ? ' rain' : wx.cloud >= 50 ? ' cloud' : '')}></span>${wx.cond} ${wx.hi}° / ${wx.lo}° · rain ${wx.rain}%${wx.wind >= 25 ? ' · windy' : ''}<span class="note">· ${wx.note}</span></div>`}
+        ${S.plan?.starts && S.plan.starts[d] < S.starts[d] && html`<div class="wx">Heading out at ${m2t(S.plan.starts[d])} to make a pinned time.</div>`}
         <label class="starttime">Start at<input id=${'start' + d} type="time" value=${m2t(S.starts[d]).padStart(5, '0')} onChange=${e => e.target.value && setS(s => ({ ...s, starts: { ...s.starts, [d]: t2m(e.target.value) } }))} /></label></div></div>
     <div class="route">
       ${d === 28 && html`<div class="stop fixed"><span class="st"></span><div class="tt">11:35</div><div class="sbody"><h3>Land at Narita from Busan</h3><div class="fb">Immigration, then Narita Express or Skyliner to Shibuya (about 2.5 h). Drop bags at ${AREAS.hotel[0]}.</div></div></div>`}
-      ${d !== 28 && html`<div class="stop fixed"><span class="st"></span><div class="tt">${m2t(S.starts[d])}</div><div class="sbody"><h3>Head out from ${AREAS.hotel[0]}</h3></div></div>`}
+      ${d !== 28 && html`<div class="stop fixed"><span class="st"></span><div class="tt">${m2t((S.plan?.starts && S.plan.starts[d]) ?? S.starts[d])}</div><div class="sbody"><h3>Head out from ${AREAS.hotel[0]}</h3></div></div>`}
       ${!sim.rows.length && html`<div class="stop fixed"><span class="st"></span><div class="sbody"><div class="fb">Nothing planned yet. Free time!</div></div></div>`}
       ${sim.rows.map((r, i) => html`<${Stop} key=${r.u.key} ...${{ r, i, d, n: sim.rows.length, S, ACT, C, reorder, lockAll, setPick, swap, addFor, settle, nearby, openAt }} />`)}
       <div class="leg">↓ ${sim.back} min back to the hotel</div>

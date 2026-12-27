@@ -35,8 +35,18 @@
       const km = hav(P, Q);
       return Math.round(km < 1.3 ? km * 14 + 4 : 9 + km * 2.7 + P.x + Q.x);
     }
+    // Travel between exact spots when we know them (a place's own coordinates), else neighbourhood centres.
+    function travelP(p, q) {
+      if (!p || !q) return 0;
+      const P = A[p.a], Q = A[q.a];
+      if (!P || !Q || P.hub || Q.hub || !(p.lat && q.lat)) return travel(p.a, q.a);
+      const km = hav(p, q);
+      if (km < 0.08) return 3;
+      return Math.round(km < 1.3 ? km * 14 + 4 : 9 + km * 2.7 + (p.a === q.a ? 0 : P.x + Q.x));
+    }
+    const posOf = u => { const p = u.parts && u.parts[0]; const a = A[u.area]; return p && p.lat ? { a: u.area, lat: p.lat, lng: p.lng } : a ? { a: u.area, lat: a.lat, lng: a.lng } : null; };
     const mode = (a, b) => (A[a]?.hub || A[b]?.hub) ? 'train' : (dist(a, b) < 1.3 ? 'walk' : 'train');
-    return { A, ACT, dist, travel, mode, W: weather || {} };
+    return { A, ACT, dist, travel, travelP, posOf, mode, W: weather || {} };
   }
 
   const status = (act, d) => (act.y || 'uuu')[DAYS.indexOf(d)] || 'u';
@@ -90,9 +100,11 @@
 
   // Lay out one day's units in order; returns times, conflicts and cost.
   function simulate(C, day, units, start) {
-    let t = start, loc = HOTEL; const used = {}; const rows = []; let travelSum = 0, wait = 0, pen = 0, nconf = 0;
+    const H = { a: HOTEL, lat: C.A[HOTEL].lat, lng: C.A[HOTEL].lng };
+    let t = start, loc = HOTEL, pos = H; const used = {}; const rows = []; let travelSum = 0, wait = 0, pen = 0, nconf = 0;
     for (const u of units) {
-      const tr = (u.ph || u.float) ? 0 : C.travel(loc, u.area);
+      const upos = (u.ph || u.float) ? null : (u.pos || (u.pos = C.posOf(u)));
+      const tr = upos ? C.travelP(pos, upos) : 0;
       const arrive = t + tr; const conf = [];
       const W = unitWins(u, day); let cands = [];
       if (!W.length) conf.push(`Closed on ${DN[day]}`);
@@ -130,12 +142,13 @@
       }
       if (slot === 'B' && /L/.test(u.m) && st > 600) pen += 10;
       for (const p of u.parts) if (p.bw && !parseWins(p.bw).some(([a, b]) => st >= a && st <= b)) pen += 55;
+      for (const p of u.parts) if (p.c === 'night' && st < 1080) pen += 70;   // karaoke and bars belong in the evening
       if (u.parts.length && u.parts.some(p => p.pref && p.pref[day])) pen += u.parts.reduce((a, p) => a + ((p.pref && p.pref[day]) || 0), 0);
       wait += Math.max(0, st - arrive); travelSum += tr; nconf += conf.length;
       rows.push({ u, tr, from: loc, arrive, start: st, end, slot, conf, status: s });
-      t = end; if (!u.ph && !u.float) loc = u.area;
+      t = end; if (upos) { loc = u.area; pos = upos; }
     }
-    const back = C.travel(loc, HOTEL);
+    const back = C.travelP(pos, H);
     let endConf = null;
     if (day === 30 && t + back > LEAVE30) { endConf = `Back at the hotel at ${m2t(t + back)} — you need to leave for Narita by 16:00`; nconf++; }
     const load = units.reduce((a, u) => a + u.dur, 0);
@@ -173,8 +186,16 @@
 
   const MEALSLOTS = { 28: ['L', 'D'], 29: ['L', 'D'], 30: ['L'] };
 
-  function autoPlan(C, picks, trav, starts, budgetMs = 350) {
+  // If a pin can't be reached from the hotel at the day's start time, start that day earlier (not before 6:00).
+  function startsForPins(C, units, starts) {
+    const out = { ...starts }; const H = { a: HOTEL, lat: C.A[HOTEL].lat, lng: C.A[HOTEL].lng };
+    for (const u of units) if (u.pin) { const d = +u.pin.d; const need = t2m(u.pin.t) - C.travelP(H, C.posOf(u)) - 5; if (d !== 28 && need < out[d]) out[d] = Math.max(360, Math.floor(need / 5) * 5); }
+    return out;
+  }
+
+  function autoPlan(C, picks, trav, starts0, budgetMs = 350) {
     const units = buildUnits(C, picks, trav);
+    const starts = startsForPins(C, units, starts0);
     let best = null, seed = 1; const t0 = Date.now();
     for (let k = 0; k < 40; k++) {
       const r = planOnce(C, units, starts, k === 0 ? null : () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; });
@@ -182,7 +203,7 @@
       if (Date.now() - t0 > budgetMs) break;
     }
     exactOrder(C, best.plan, starts);
-    return { days: { 28: best.plan[28].map(u => u.key), 29: best.plan[29].map(u => u.key), 30: best.plan[30].map(u => u.key) }, uns: best.uns };
+    return { days: { 28: best.plan[28].map(u => u.key), 29: best.plan[29].map(u => u.key), 30: best.plan[30].map(u => u.key) }, uns: best.uns, starts };
   }
 
   function planOnce(C, units, starts, rnd) {
@@ -205,7 +226,11 @@
         }
         continue;
       }
-      for (const u of g) if (!place(u)) uns.push({ key: u.key, reason: reason(C, u, starts), must: u.must, unit: u });
+      for (const u of g) {
+        if (place(u)) continue;
+        if (u.pin) { const d = +u.pin.d; let bi = 0, bv = Infinity; for (let i = 0; i <= plan[d].length; i++) { const tr = plan[d].slice(); tr.splice(i, 0, u); const r = simulate(C, d, tr, starts[d]); const v = r.cost + r.nconf * 300; if (v < bv) { bv = v; bi = i; } } plan[d].splice(bi, 0, u); continue; }
+        uns.push({ key: u.key, reason: reason(C, u, starts), must: u.must, unit: u });
+      }
     }
     // improvement: pull each unit out and re-insert it where it costs least
     for (let pass = 0; pass < 2; pass++) for (const d of DAYS) for (const u of plan[d].slice()) {
@@ -251,7 +276,7 @@
       }
       // 2. move one stop to its best spot on any allowed day
       for (const d of DAYS) for (const u of plan[d].slice()) {
-        if (u.pin) continue; const i = plan[d].indexOf(u); plan[d].splice(i, 1); const without = dayScore(d);
+        if (u.pin) continue; const i = plan[d].indexOf(u); if (i < 0) continue; plan[d].splice(i, 1); const without = dayScore(d);
         let best = { d, i, gain: 0 };
         for (const e of DAYS) { if (u.ph ? e !== d : !okDay(u, e)) continue; const b = bestPos(e, u); const gain = sc[d] + (e === d ? 0 : sc[e]) - (without + (e === d ? b.v - without : b.v)) - (e === d ? 0 : 0);
           const tot = e === d ? b.v : without + b.v; const was = e === d ? sc[d] : sc[d] + sc[e]; const g = was - (e === d ? b.v : without + b.v);
@@ -262,6 +287,7 @@
       // 3. swap two stops on different days, each going to its best spot
       for (const d of DAYS) for (const e of DAYS) { if (e <= d) continue;
         for (const u of plan[d].slice()) for (const v of plan[e].slice()) {
+          if (!plan[d].includes(u) || !plan[e].includes(v)) continue;   // already moved by an earlier swap
           if (u.pin || v.pin || u.ph || v.ph || !okDay(u, e) || !okDay(v, d)) continue;
           const A = plan[d].slice(), B = plan[e].slice();
           plan[d].splice(plan[d].indexOf(u), 1); plan[e].splice(plan[e].indexOf(v), 1);
@@ -293,6 +319,6 @@
     return keys.map(k => { if (k.startsWith('meal:')) { const [, d, s, q] = k.split(':'); return placeholder(+d, s, q === 'q'); } return unitsByKey[k]; }).filter(Boolean);
   }
 
-  const api = { DAYS, DN, HOTEL, MEAL, MEALNAME, mealWin, t2m, m2t, parseWins, ctx, status, actWins, buildUnits, simulate, autoPlan, resolve, unitWins, unitStatus };
+  const api = { DAYS, DN, HOTEL, MEAL, MEALNAME, mealWin, startsForPins, t2m, m2t, parseWins, ctx, status, actWins, buildUnits, simulate, autoPlan, resolve, unitWins, unitStatus };
   if (typeof module !== 'undefined') module.exports = api; else root.Planner = api;
 })(typeof window !== 'undefined' ? window : globalThis);
