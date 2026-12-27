@@ -34,6 +34,17 @@ function MapBtn({ a, label }) {
   return html`<a class="mapbtn" href=${mapsQ(a)} target="_blank" rel="noopener" aria-label=${'Open ' + a.n + ' in Google Maps'}><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22s7-6.3 7-12a7 7 0 0 0-14 0c0 5.7 7 12 7 12z" /><circle cx="12" cy="10" r="2.6" /></svg>${label || 'Google Maps'}</a>`;
 }
 const dirs = (from, to) => `https://www.google.com/maps/dir/?api=1&origin=${encodeURIComponent(from === 'hotel' ? (AREAS.hotel[0] + ' Tokyo') : (AREAS[from] || [''])[0] + ' Station Tokyo')}&destination=${encodeURIComponent(to)}&travelmode=transit`;
+// Is a craving a proper meal (lunch/dinner) or a snack (any time)? Snack words win: "wagyu sando" is a snack.
+function cravingSlot(t) {
+  const x = String(t || '').toLowerCase();
+  if (/matcha|coffee|caf[eé]|kissa|dessert|sweet|sando|sandwich|crepe|taiyaki|ice ?cream|soft ?serve|parfait|pancake|cake|mochi|dango|onigiri|bakery|bread|donut|doughnut|pudding|tea\b|bubble|boba|snack|melon ?pan|cheesecake|kakigori|beer|sake|cocktail|bar\b/.test(x)) return 'S';
+  if (/ramen|tsukemen|udon|soba|sushi|sashimi|kaisen|katsu|tonkatsu|gyukatsu|yakiniku|wagyu|steak|tempura|unagi|eel|yakitori|curry|okonomiyaki|monja|shabu|sukiyaki|izakaya|gyoza|dumpling|donburi|\bdon\b|omakase|kaiseki|teppanyaki|hamburg|burger|pizza|pasta|bbq|hotpot|nabe|oden|teishoku|lunch|dinner|meal/.test(x)) return 'LD';
+  return null;
+}
+function fixCraving(a) {
+  if (!a || !a.fl || a.m !== 'S' || cravingSlot(a.craving || a.n) !== 'LD') return a;
+  return { ...a, m: 'LD', d: Math.max(a.d || 0, 60), h: '11-22' };
+}
 const keyErr = e => ['no_key', 'bad_key', 'no_credit'].includes(e?.code) ? e.message : null;
 const safeUrl = u => /^https:\/\//.test(u || '') ? u : null;
 const pop = a => a.custom ? 101 : (POP[a.id] || 40);
@@ -618,14 +629,16 @@ const cravingWords = t => String(t).toLowerCase().split(/[^a-z0-9]+/).filter(w =
 
 // "Hungry for…": a food type, not a place. The planner slots it in and we find a spot near wherever we are then.
 function CravingBox({ setS }) {
-  const [food, setFood] = useState(''); const [m, setM] = useState('S'); const [day, setDay] = useState(''); const [p, setP] = useState('keen');
+  const [food, setFood] = useState(''); const [m, setMRaw] = useState('S'); const [touched, setTouched] = useState(false);
+  const setM = v => { setMRaw(v); setTouched(true); };
+  useEffect(() => { if (!touched) setMRaw(cravingSlot(food) || 'S'); }, [food]); const [day, setDay] = useState(''); const [p, setP] = useState('keen');
   const add = e => {
     e.preventDefault(); const f = food.trim(); if (!f) return;
     const nice = f.charAt(0).toUpperCase() + f.slice(1);
     const a = { id: 'k_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5), n: nice, c: 'food', s: 'Craving · a spot near wherever we are', a: 'shibuya', fl: 1, craving: f.slice(0, 60),
-      d: m === 'S' ? 40 : 70, h: m === 'X' ? '17-27' : '9-23', y: 'ooo', m, w: `We’ll find ${f} close to wherever the plan has us at the time.`, b: '', sw: [], fb: '', custom: 1 };
+      d: m === 'S' ? 40 : 70, h: m === 'X' ? '17-27' : m === 'S' ? '10:30-22' : '11-22', y: 'ooo', m, w: `We’ll find ${f} close to wherever the plan has us at the time.`, b: '', sw: [], fb: '', custom: 1 };
     setS(s => ({ ...s, custom: [...s.custom, a], picks: { ...s.picks, [a.id]: { p, ...(day ? { lock: +day } : {}) } } }));
-    setFood('');
+    setFood(''); setTouched(false); setMRaw('S');
   };
   return html`<form class="addbox" onSubmit=${add} style=${{ background: 'light-dark(#ffe9ee,#3a2530)' }}>
     <h3>Hungry for something?</h3>
@@ -901,6 +914,7 @@ function BookView({ S, ACT }) {
 function start(data) {
   let boot = data && data.picks ? data : load();
   if (!boot || !boot.picks) boot = fresh();
+  boot.custom = (boot.custom || []).map(fixCraving);
   const f = fresh();
   boot = { ...f, ...boot, hotel: boot.hotel && boot.hotel.name && boot.hotel.lat !== 35.6617 ? boot.hotel : { ...HOTEL0 }, weather: boot.weather && boot.weather[28] ? boot.weather : WEATHER0, people: { ...f.people, ...(boot.people || {}) }, trav: boot.trav || TRAV0, starts: { ...START0, ...(boot.starts || {}) }, custom: boot.custom || [] };
   ReactDOM.createRoot(document.getElementById('root')).render(html`<${App} boot=${boot} />`);
